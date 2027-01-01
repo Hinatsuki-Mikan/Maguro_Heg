@@ -1,0 +1,247 @@
+========================================
+金枪鱼国战 - 议事类技能编写要点参考
+（以 maguro_mingren 明任 为例总结）
+========================================
+
+【一、议事 chooseToDebate 的正确用法】
+----------------------------------------
+1. 发起议事：
+   const next = player.chooseToDebate(参与者数组);
+
+2. ★★ 必须用 callback 模式，绝不能用 forResult() ★★
+   - forResult() 无法正确处理 chooseToDebate 内部嵌套的
+     chooseCardOL 子事件，会导致事件永久挂起（无任何反应）。
+   - 正确写法：
+     const next = player.chooseToDebate(targets);
+     next.set("ai", ...);        // AI 给自己选亮哪张牌
+     next.set("aiCard", ...);    // AI 给其他参与者选亮哪张牌
+     next.set("callback", async (debateEvent) => {
+         const result = debateEvent.debateResult;  // ← 结果在这里取
+         // ... 处理结果 ...
+     });
+     await next;
+
+3. 议事结果数据（debateResult）：
+   {
+     bool: true/false,      // 是否完成
+     opinion: "red"/"black"/null,  // null = 平局
+     opinions: ["red","black","others"],
+     targets: [...],        // 参与者
+     red: [[player, card], ...],   // 红色方
+     black: [[player, card], ...], // 黑色方
+   }
+
+4. 官方参考实现：jsrgchushi / olmeiyan / twshelun
+   （都是 set("callback") + await next，无一用 forResult）
+
+【二、chooseButton 选择对话框的坑】
+----------------------------------------
+1. ★★ chooseButton(true) 会把 forced 设为 true，
+   导致 game.check() 中 !event.forced 为 false，
+   取消按钮永远不会出现！★★
+
+2. 需要"可取消、可跳过"时，用对象写法：
+   player.chooseButton({
+     selectButton: [0, 1],   // 允许选 0~1 张，0 张=跳过
+     dialog: dialog元素,      // ★ 必须传 DOM 元素，不能传 videoId 数字
+     closeDialog: true,       // 选完自动关闭
+     ai: button => {...}      // AI 评分
+   }).forResult();
+
+3. ★★ dialog 参数必须传 DOM 元素，不能传 videoId 数字 ★★
+   - 传数字会在 player.js 的非本机玩家分支执行
+     next.dialog.style.display = "none" 时崩溃
+     （数字没有 style 属性 → Cannot set properties of undefined）
+   - 传 DOM 元素则完美兼容。
+
+4. 结果判断：
+   - 选0张点确定 → result.bool=true, links=[] （表示跳过）
+   - 点取消 → result.bool=false
+   - 选中1张 → result.bool=true, links=[card]
+
+【三、自定义对话框（每张牌显示所属者）】
+----------------------------------------
+用 ui.create.dialog 预建 + createButtonCardsetion 标注：
+   const dlg = ui.create.dialog(标题, 牌数组, true);
+   for (let i = 0; i < 牌数组.length; i++) {
+     const button = dlg.buttons[i];
+     if (button) game.createButtonCardsetion(所属者名, button);
+   }
+然后把 dlg 直接传给 chooseButton 的 dialog 属性。
+（这是官方议事展示界面的标注方式，最可靠）
+
+不要手动 document.createElement 拼按钮——
+非标准 DOM 无法被 chooseButton 的 filterButton/game.check 正确识别。
+
+【四、卡牌转移动画】
+----------------------------------------
+★ 用 player.give(card, target) 自带飞行动画 ★
+   await currentWinner.give(winnerCard, selectedOwner);
+   await selectedOwner.give(selectedCard, currentWinner);
+效果同顺手牵羊。
+
+不要用：
+   player.lose(card, ui.special)   ← 无动画，牌直接消失
+   player.gain(card, src, 'give')  ← 需配合 lose，易出问题
+
+【五、AI 策略要点】
+----------------------------------------
+1. 选目标：优先不同阵营 + 手牌多
+   score = 手牌数 + (不同阵营 ? 5 : 0)
+
+2. 议事亮牌：受伤时优先亮黑色（争取胜方）
+   if (player.isDamaged() && get.color(card) == 'black') value += 6;
+
+3. 换牌选择：优先级
+   - 桃（受伤时）+12
+   - 不同阵营 +5
+   - 价值更低 -10（避免亏本）
+
+【六、通用避坑】
+----------------------------------------
+1. 调试时先加 console.log 定位，修好后再删。
+2. 对话框用完后 closeDialog:true 自动关闭，
+   不要额外手动 close 造成重复关闭。
+3. 胜方排序用 .sortBySeat()，不要自己写逆时针逻辑。
+4. 交换前要检查双方展示牌是否仍在各自手牌区
+   （中途可能被弃置/获得），防止操作不存在的牌。
+
+========================================
+逆拒 maguro_niju 要点
+（"每回合限一次" + 摸牌阶段外摸牌 + 拼点）
+========================================
+
+【七、★"每回合限一次"的正确实现★】
+----------------------------------------
+★★ 含义：三国杀"每回合限一次" = 每名角色的回合各限一次 ★★
+   A 回合能发动，到 B 回合开始又刷新，而不是只在自己回合刷新。
+
+★★ 三个方案对比（从踩坑经验总结）★★
+1. ✗ addTempSkill(name, "roundStart") + hasSkill 检测
+   → 在国战等模式下 roundStart 可能不触发，标记不清理，导致
+     技能永远"已发动过"。（坑）
+2. ✗ 记录 game.roundNumber + 比较
+   → game.roundNumber 在部分环境不递增（一直为1），同样失效。（坑）
+3. ✓ storage 布尔标记 + 子技能 global:"phaseBefore" 清除
+   → phaseBefore 是"任意角色回合开始"的可靠全局触发器
+     （官方 _rest_return / dongcha_begin 都用它）。
+
+正确写法（推荐）：
+   // 主技能
+   trigger: { global: "drawAfter" },
+   group: ["maguro_niju_reset"],   // 委派重置给子技能
+   filter(event, player) {
+       if (player.storage.maguro_niju_used) return false;  // 检查标记
+       ...
+   },
+   content(...) {
+       player.storage.maguro_niju_used = true;  // 发动时置标记
+       ...
+   },
+   subSkill: {
+       reset: {                         // maguro_niju_reset
+           trigger: { global: "phaseBefore" },  // 每名角色回合开始
+           forced: true,
+           silent: true,                // 静默：不弹亮将提示
+           popup: false,
+           priority: 1,
+           content(event, trigger, player) {
+               delete player.storage.maguro_niju_used;  // 清除标记
+           },
+       },
+   },
+
+【八、子技能触发"是否明置武将牌"的坑】
+----------------------------------------
+1. 带 trigger 的子技能（尤其 global 触发）在国战暗置武将时会
+   弹出"是否明置武将牌发动技能"的提示，即使技能是 forced。
+2. 解决方案：给子技能加 silent:true + popup:false
+   （参考官方 _rest_return 技能，完全静默无提示）。
+3. 子技能需要加入父技能的 group 数组才会被激活：
+   group: ["maguro_niju_reset"]
+
+【九、摸牌阶段外摸牌的判断】
+----------------------------------------
+1. 触发：trigger: { global: "drawAfter" }
+2. filter 中判断是否为"摸牌阶段外"：
+   if (event.getParent("phaseDraw")?.player === event.player) {
+       return false;  // 是摸牌阶段内摸牌，跳过
+   }
+   说明：getParent("phaseDraw") 向上找摸牌阶段父事件，
+   只有"在该角色自己的摸牌阶段"才返回其本人，其余情况都是阶段外。
+
+【十、"本回合上一个摸牌者不是其"的判断】
+----------------------------------------
+用全局历史（每回合自动重置，无需自己清理）：
+   const draws = game.getGlobalHistory("everything",
+       evt => evt.name == "draw" && evt !== event);
+   const lastDraw = draws[draws.length - 1];
+   if (lastDraw && lastDraw.player === event.player) {
+       return false;  // 上一个摸牌者就是本次摸牌者
+   }
+   // lastDraw 为 undefined = 本回合首次摸牌 → 放行
+
+【十一、拼点 chooseToCompare】
+----------------------------------------
+   const result = await player.chooseToCompare(target).forResult();
+   result.tie   → true = 平局（双方都没赢）
+   result.bool  → true = 我方(调用者)赢，false = 对方赢
+   平局规则（三国杀）：双方都算输，都要执行惩罚。
+   const losers = [];
+   if (result.tie) losers.push(player, target);
+   else losers.push(result.bool ? target : player);
+
+【十二、cost 与 content 的 event 不是同一个对象】
+----------------------------------------
+★★ cost 的 event 和 content 的 event 是两个不同事件对象，
+   cost 里设置的 event.xxx 不会传到 content！★★
+→ 需要的数据（如摸牌数）直接在 content 里从 trigger 读取：
+   const drawNum = trigger.num || 1;   // trigger 是两个阶段共享的
+
+========================================
+临时测试技能 maguro_shouge 授戈 要点
+（"出牌阶段令一名其他角色获得某技能" 选目标模式）
+========================================
+
+【十三、出牌阶段选目标的正确写法（filterTarget 模式）】
+----------------------------------------
+★★ 出牌阶段"选一名角色"类技能，用 filterTarget 模式，
+   不要用 cost + chooseTarget！★★
+1. ✗ cost + chooseTarget：引擎可能无法正常弹出选目标界面，
+   实测"无法选择目标角色"。（坑）
+2. ✓ filterTarget：引擎自动处理目标选择，最可靠。
+
+完整可用模板：
+   //临时测试技能：出牌阶段，你可以令一名其他角色获得"止戈"
+   maguro_shouge: {
+       audio: 'ext:金枪鱼国战/audio/skill:2',
+       enable: "phaseUse",
+       usable: 1,                            // 每回合限一次
+       filter(event, player) {               // 技能是否出现
+           return game.hasPlayer(current =>
+               current !== player && !current.hasSkill("maguro_zhige"));
+       },
+       filterTarget(card, player, target) {  // 哪些角色可选
+           return player !== target && !target.hasSkill("maguro_zhige");
+       },
+       async content(event, trigger, player) {
+           const target = event.targets[0];  // 选中的目标
+           if (!target) return;
+           target.addSkill("maguro_zhige");  // 授予技能
+           game.log(target, "获得了技能", "止戈");
+       },
+       ai: {
+           order: 5,
+           result: { player: 1 },
+       },
+   },
+
+要点：
+- enable: "phaseUse" = 出牌阶段按钮
+- filterTarget(card, player, target)：card 参数固定占位，忽略即可
+- content 里用 event.targets[0] 取唯一目标
+- 授予技能用 target.addSkill("技能名")
+- 配套：character.js 的 skills 数组加入技能名；translate.js 加
+  技能名 + 技能名_info 描述
+
+

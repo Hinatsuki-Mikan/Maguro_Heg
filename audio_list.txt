@@ -1,0 +1,10 @@
+﻿audio/skill/maguro_chensheng1.mp3
+audio/skill/maguro_chensheng2.mp3
+audio/skill/maguro_fayi/1.mp3
+audio/skill/maguro_fayi/2.mp3
+audio/skill/maguro_shelun/1.mp3
+audio/skill/maguro_shelun/2.mp3
+audio/skill/maguro_shelun/3.mp3
+audio/skill/maguro_shelun/4.mp3
+audio/skill/maguro_tianming1.mp3
+audio/skill/maguro_tianming2.mp3
