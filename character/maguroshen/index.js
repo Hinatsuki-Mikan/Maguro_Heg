@@ -1,19 +1,7 @@
-import { game, lib } from "noname";
-import character from "./character.js";
-import characterTitle from "./title.js";
-import characterIntro from "./intro.js";
-import skill from "./skill.js";
-import translate from "./translate.js";
-
-if (lib.config.extension_金枪鱼国战_maguroshen !== false) {
-	game.import("character", function () {
-		return {
-			name: "maguroshen",
-			character,
-			characterIntro,
-			characterTitle,
-			skill,
-			translate,
-		};
-	});
-}
+// 旧的独立武将包入口，已合并至 character/maguro/index.js（统一注册为「金枪鱼国战」武将包），
+// 此处保留目录与文件结构，仅导出原始数据，不再单独注册顶层武将包。
+export { default as character } from "./character.js";
+export { default as characterTitle } from "./title.js";
+export { default as characterIntro } from "./intro.js";
+export { default as skill } from "./skill.js";
+export { default as translate } from "./translate.js";
